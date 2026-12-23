@@ -21,6 +21,15 @@ AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac", ".m4a"}
 CONFIG_DIR = os.path.join(os.getenv("APPDATA") or os.path.expanduser("~"), "MediaConverter")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "settings.json")
 
+def get_app_dir():
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(sys.argv[0]))
+
+def get_default_cookies():
+    candidate = os.path.join(get_app_dir(), "cookies.txt")
+    return candidate if os.path.isfile(candidate) else ""
+
 DEFAULT_SETTINGS = {
     "image_fmt": "png",
     "video_fmt": "gif",
@@ -30,6 +39,7 @@ DEFAULT_SETTINGS = {
     "web_fmt": "mp4",
     "vegas_safe": True,
     "download_dir": os.path.join(os.path.expanduser("~"), "Downloads"),
+    "cookies_path": "",
 }
 
 def get_bin_path(binary_name):
@@ -37,7 +47,7 @@ def get_bin_path(binary_name):
         bundled = os.path.join(sys._MEIPASS, binary_name)
         if os.path.exists(bundled):
             return bundled
-    local = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), binary_name)
+    local = os.path.join(get_app_dir(), binary_name)
     if os.path.exists(local):
         return local
     return binary_name
@@ -50,7 +60,6 @@ class CTkDnD(ctk.CTk, TkinterDnD.DnDWrapper):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.TkdndVersion = TkinterDnD._require(self)
-
 class MediaConverterApp(CTkDnD):
     def __init__(self):
         super().__init__()
@@ -67,12 +76,12 @@ class MediaConverterApp(CTkDnD):
             self.wm_iconbitmap(ICON_PATH)
             self.after(250, lambda: self.wm_iconbitmap(ICON_PATH))
 
-
         self.settings = self.load_settings()
         self.input_paths = []
         self.is_batch_folder = False
         self.base_folder = ""
         self.download_dir = self.settings["download_dir"]
+        self.cookies_path = self.settings["cookies_path"] or get_default_cookies()
 
         # --- Drag & Drop / File & Folder Picker Zone ---
         self.drop_frame = ctk.CTkFrame(self, corner_radius=10, border_width=2, border_color="#3b8ed0")
@@ -191,7 +200,18 @@ class MediaConverterApp(CTkDnD):
         )
         self.save_dir_label.pack(side="left", fill="x", expand=True)
 
+        self.cookies_btn = ctk.CTkButton(
+            save_row,
+            text=self.get_cookies_btn_text(),
+            width=95,
+            height=24,
+            fg_color="#2e7d32" if self.cookies_path else "#3a3a3a",
+            command=self.choose_cookies_file,
+        )
+        self.cookies_btn.pack(side="right", padx=(6, 0))
+
         ctk.CTkButton(save_row, text="Change...", width=75, height=24, command=self.choose_download_dir).pack(side="right")
+
         # --- Desired File Size Input ---
         self.size_row = ctk.CTkFrame(self, fg_color="transparent")
         self.size_row.pack(fill="x", padx=22, pady=(8, 4))
@@ -216,6 +236,22 @@ class MediaConverterApp(CTkDnD):
         self.bind_all("<Control-KeyPress>", self.fix_cyrillic_shortcuts)
         self.attach_context_menu(self.url_entry)
         self.attach_context_menu(self.target_size_entry)
+    def get_cookies_btn_text(self):
+        if self.cookies_path and os.path.isfile(self.cookies_path):
+            return "Cookies: ON"
+        return "Cookies..."
+
+    def choose_cookies_file(self):
+        path = filedialog.askopenfilename(
+            title="Select Netscape cookies.txt (Cancel to clear)",
+            filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+        )
+        self.cookies_path = path if path else ""
+        self.cookies_btn.configure(
+            text=self.get_cookies_btn_text(),
+            fg_color="#2e7d32" if self.cookies_path else "#3a3a3a",
+        )
+        self.save_settings()
 
     def load_settings(self):
         data = DEFAULT_SETTINGS.copy()
@@ -229,6 +265,8 @@ class MediaConverterApp(CTkDnD):
             pass
         if not os.path.isdir(data.get("download_dir", "")):
             data["download_dir"] = DEFAULT_SETTINGS["download_dir"]
+        if data.get("cookies_path") and not os.path.isfile(data["cookies_path"]):
+            data["cookies_path"] = ""
         return data
 
     def save_settings(self):
@@ -243,6 +281,7 @@ class MediaConverterApp(CTkDnD):
                 "web_fmt": self.web_fmt.get(),
                 "vegas_safe": self.vegas_safe_var.get(),
                 "download_dir": self.download_dir,
+                "cookies_path": self.cookies_path,
             }
             with open(CONFIG_PATH, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
@@ -304,6 +343,7 @@ class MediaConverterApp(CTkDnD):
         else:
             self.gif_opts.pack_forget()
         self.save_settings()
+
     def on_drop(self, event):
         paths = list(self.tk.splitlist(event.data))
         self.load_selection(paths)
@@ -378,10 +418,11 @@ class MediaConverterApp(CTkDnD):
                 return
             fmt = self.web_fmt.get()
             vegas_safe = self.vegas_safe_var.get()
+            cookies_file = self.cookies_path if (self.cookies_path and os.path.isfile(self.cookies_path)) else get_default_cookies()
             self.convert_btn.configure(state="disabled", text="Downloading...")
             self.status_label.configure(text="Fetching stream info...", text_color="#3b8ed0")
             threading.Thread(
-                target=self.run_web_download, args=(url, fmt, vegas_safe, self.download_dir), daemon=True
+                target=self.run_web_download, args=(url, fmt, vegas_safe, self.download_dir, cookies_file), daemon=True
             ).start()
             return
 
@@ -419,7 +460,8 @@ class MediaConverterApp(CTkDnD):
         threading.Thread(
             target=self.run_batch, args=(queue, out_dir, suffix, current_tab, ext, target_mb), daemon=True
         ).start()
-    def run_web_download(self, url, fmt, vegas_safe, out_dir):
+
+    def run_web_download(self, url, fmt, vegas_safe, out_dir, cookies_file):
         def progress_hook(d):
             if d["status"] == "downloading":
                 pct = d.get("_percent_str", "").strip()
@@ -439,6 +481,9 @@ class MediaConverterApp(CTkDnD):
             "quiet": True,
             "no_warnings": True,
         }
+
+        if cookies_file and os.path.isfile(cookies_file):
+            ydl_opts["cookiefile"] = cookies_file
 
         if fmt in {"mp3", "ogg", "wav"}:
             ydl_opts["format"] = "bestaudio/best"
@@ -460,7 +505,8 @@ class MediaConverterApp(CTkDnD):
                 title = info.get("title", "media")
             self.after(0, lambda: self.finish(f"Downloaded: {title}.{fmt}\nSaved in: {out_dir}"))
         except Exception as e:
-            self.after(0, lambda: self.finish(f"Download error: {e}", error=True))
+            err_msg = str(e)
+            self.after(0, lambda msg=err_msg: self.finish(f"Download error: {msg}", error=True))
 
     def run_batch(self, queue, out_dir, suffix, tab, ext, target_mb):
         total = len(queue)
@@ -491,7 +537,8 @@ class MediaConverterApp(CTkDnD):
 
             self.after(0, lambda: self.finish(summary))
         except Exception as e:
-            self.after(0, lambda: self.finish(f"Error on file {completed + 1}/{total}: {e}", error=True))
+            err_msg = str(e)
+            self.after(0, lambda msg=err_msg: self.finish(f"Error on file {completed + 1}/{total}: {msg}", error=True))
 
     def run_ffmpeg(self, src, out_path, tab, ext, target_mb):
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
