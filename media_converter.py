@@ -300,6 +300,9 @@ class MediaConverterApp(CTkDnD):
         widget = self.focus_get()
         if not widget:
             return
+        # Only manually trigger if keysym isn't already standard Latin (i.e. Cyrillic layout is active)
+        if event.keysym.lower() in {"v", "c", "x", "a"}:
+            return
         if event.keycode == 86:
             widget.event_generate("<<Paste>>")
             return "break"
@@ -312,6 +315,7 @@ class MediaConverterApp(CTkDnD):
         elif event.keycode == 65:
             widget.event_generate("<<SelectAll>>")
             return "break"
+
 
     def attach_context_menu(self, ctk_entry):
         menu = tk.Menu(self, tearoff=0, bg="#2b2b2b", fg="white", activebackground="#3b8ed0")
